@@ -1,8 +1,9 @@
 # Verifying TrussC Apps (Build → Run → Drive → Evidence → Verdict)
 
 TrussC native apps have built-in MCP automation: a dev build or explicit code grant
-opens an HTTP endpoint for screenshots, input injection, ImGui widget driving,
-and custom app-state tools. **Use this instead of guessing whether code works.**
+opens an HTTP endpoint for screenshots and video recording, input injection, the
+node tree, logs, the profiler, ImGui widget driving, and custom app-state tools.
+**Use this instead of guessing whether code works.**
 "It compiles" is not verification.
 
 ## Verdict Vocabulary
@@ -25,19 +26,22 @@ Rules:
 | Change type | Evidence required | Level |
 |-------------|-------------------|-------|
 | Logic / data / algorithm | Test run, or driven app interaction showing correct output | BLOCKING |
-| Visual (drawing, layout, color) | MCP screenshot, actually viewed with the Read tool | BLOCKING |
+| Visual (drawing, layout, color) | MCP screenshot, actually opened and looked at | BLOCKING |
 | UI interaction (buttons, drag, scroll) | Driven walkthrough via MCP input/ImGui tools + screenshot | BLOCKING |
+| Motion (animation, transitions) | MCP recording (`tc_start_recording`), or screenshots at several moments | BLOCKING |
+| Performance (frame rate, a heavy function) | `tc_get_health` fps and a `tc_get_profile` read, before and after | BLOCKING |
 | App lifecycle (startup, quit, resize) | Launch, run a few seconds, screenshot, clean quit | BLOCKING |
 | Config / asset path change | Smoke run (app launches, asset visible in screenshot) | ADVISORY |
 | Comment / doc-only change | None (build still must pass) | — |
 
-"Viewed with the Read tool" matters: saving a screenshot is not evidence until you
-have actually looked at the PNG and confirmed it shows what the criterion demands.
+"Actually looked at" matters: saving a screenshot is not evidence until you have
+opened the image (with whatever image-viewing ability your agent has) and confirmed it
+shows what the criterion demands.
 
 ## Step 1: Build
 
 ```bash
-trusscli build --mcp            # v0.8 dev build for the verification steps below
+trusscli build --mcp            # dev build for the verification steps below
 ```
 
 After adding/deleting/renaming source files, run `trusscli update` first
@@ -45,8 +49,22 @@ After adding/deleting/renaming source files, run `trusscli update` first
 
 ## Step 2: Launch with MCP
 
+The app itself is the MCP server: there is nothing else to install. In short:
+
+| How the app was built / started | What listens | Access |
+|---|---|---|
+| `trusscli build --mcp` or `trusscli run --mcp` (dev build) | starts by itself on launch | Control |
+| ordinary build + `mcp::setToolLevel(...)` in `setup()` | starts by itself on launch | what the code grants |
+| ordinary build + `TRUSSC_MCP=1` or `TRUSSC_MCP_PORT=<port>` only | loopback `tc_get_health` only | Public |
+| ordinary build, nothing set | nothing | — |
+
+Set `TRUSSC_MCP_PORT` to choose the port; without it the OS picks one and the app logs it.
+The endpoint is `http://127.0.0.1:PORT/mcp` (JSON-RPC 2.0 over HTTP POST). Either point
+your agent's MCP client at that URL, or call it with `curl` as the steps below do.
+
 For development, `TRUSSC_MCP_PORT=8080 trusscli run --mcp` builds and launches.
-Or launch the dev binary from Step 1 directly (macOS path shown):
+Or launch the dev binary from Step 1 directly (macOS path shown; on Linux it is
+`./bin/myApp`):
 
 ```bash
 TRUSSC_MCP_PORT=8080 ./bin/myApp.app/Contents/MacOS/myApp &
@@ -76,7 +94,7 @@ the host grant survives hot reload, and code cannot lower a dev build's Control.
 - Fixed port (8080 here) is easiest for scripting. With no port set, the OS assigns
   one. The bound endpoint is logged at Notice level (desktop stdout, a configured
   log file, and `onLog`, subject to sink levels; `onLog` receives every line).
-  Since v0.8 there is no raw copy on stderr: to discover a port, match
+  There is no raw copy on stderr (removed in v0.8): to discover a port, match
   `HTTP server listening on http://` in stdout or the `TRUSSC_LOG_FILE` file
   (the line carries the Logger's timestamp and `[NOTICE]` prefix), or skip
   parsing with a fixed `TRUSSC_MCP_PORT`. A console level of Warning or higher
@@ -98,6 +116,15 @@ Check `tools/list` and `tc_get_health` (`toolLevel`, `buildKind`) for available
 access. Log capture via `TRUSSC_LOG_FILE` and supervisor restarts need no MCP
 grant; loopback health adds hang detection. Screenshots/status need ReadOnly.
 
+**Windows.** Most tools take an optional `window`: a **positive window ID** from
+`tc_list_windows` (its `id` field). Omit it only when exactly one window is open; with
+two or more, omitting it is an error. There is no "window 0".
+
+**Coordinates.** Mouse `x`, `y` are **window points** with the origin at the top left:
+the same space as the `width` / `height` that `tc_list_windows` reports. On a HiDPI
+display a full-resolution screenshot is larger: divide its pixel coordinates by the
+window's `dpiScale` (also in `tc_list_windows`) before clicking.
+
 ## Step 3: Screenshot (ReadOnly or Control)
 
 ```bash
@@ -105,18 +132,38 @@ curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"tc_save_screenshot","arguments":{"path":"/tmp/verify_01.png"}}}'
 ```
 
-Wait for the file, then **Read /tmp/verify_01.png and look at it.**
+Then **open /tmp/verify_01.png and look at it.**
 
-- **Never use macOS `screencapture`** — Metal/GL apps capture black/wrong via OS tools.
-- `tc_get_screenshot` returns an MCP image block (PNG by default; optional
-  `format`, `width`, `quality`, `window`). `tc_save_screenshot` takes `path` and
-  optional `window`; main-window saves queue a capture after present, so an `ok`
-  reply means queued. It requests `redraw()` even in event-driven apps.
-  `tc_get_screenshot` waits for a frame; use the save tool or arrange a redraw
-  when the app's draw loop is idle.
-- `window` is an index from `tc_list_windows` (default 0 = main). Secondary
-  windows must be visible and render a frame; hidden windows fail immediately,
-  and a capture waiting for a secondary frame times out after 5 seconds.
+- **Never use macOS `screencapture`** or other OS capture tools — Metal/GL apps
+  capture black/wrong that way.
+- `tc_save_screenshot` takes `path` and optional `window`. The reply is held until the
+  frame has been captured: `{"status":"ok","path":...}` means the file is written,
+  `status:"error"` means the capture failed. A waiting capture forces a frame, so it
+  also works while an event-driven app is idle.
+- `tc_get_screenshot` returns the image itself as an MCP image block (PNG by default;
+  optional `format` `png`/`jpg`, `width` for a downscaled copy, `quality`, `window`).
+- A window is captured only while visible: one that `tc_list_windows` reports as
+  `occluded` fails at once, and one that renders no frame within 5 seconds fails then.
+
+### Video and audio
+
+For motion, record instead of taking many screenshots. Recording is ReadOnly, like the
+screenshot tools, and uses the platform's own encoder (no ffmpeg).
+
+| Tool | Arguments (all optional unless noted) | Notes |
+|------|-----------|-------|
+| `tc_start_recording` | `path`, `duration`, `fps`, `codec`, `window` | Omit `path` for `recording-<timestamp>.mp4` in the data dir (relative paths resolve there). `duration` in seconds makes a clip that stops and finalizes itself; omit or `0` = until stopped. `fps` defaults to 60. `codec`: `h264` (default), `hevc`, `prores422`, `prores4444` (ProRes writes `.mov`, macOS) |
+| `tc_stop_recording` | (none) | Stops and finalizes the file; wins over a pending `duration`. Replies with the path, frame count and length (or `not recording` if the clip already finalized itself) |
+| `tc_save_audio_capture` | `path` (required), `seconds` | Saves the last `seconds` (default 1.0) of audio output as a float32 WAV |
+
+```bash
+# A 3-second clip that finalizes itself
+curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"tc_start_recording","arguments":{"path":"/tmp/verify_clip.mp4","duration":3}}}'
+```
+
+**Do not use OS screen recorders** (QuickTime, `ffmpeg` screen grab, OBS) for the same
+reason as `screencapture`: use `tc_start_recording` / `tc_stop_recording`.
 
 ## Step 4: Node Tree — Read and Write the Scene Graph
 
@@ -126,10 +173,10 @@ can inspect the exact state of every node and change it live, without rebuilding
 
 | Tool | Needs | Description |
 |------|-------|-------------|
-| `tc_get_node_tree` | ReadOnly | Dump the tree as JSON; optional `id`, `depth`; per node `{type, name, id, members, derived, mods, children}` |
-| `tc_get_selected_node` | ReadOnly | No args; the currently selected node (same selection an inspector shows) |
-| `tc_set_node_members` | Control | Write `members` of a node by `id`; optional `mod` targets an attached Mod by short type name |
-| `tc_select_node` | Control | Select a node by `id` (0 clears) — drives inspector selection |
+| `tc_get_node_tree` | ReadOnly | Dump the tree as JSON; optional `id`, `depth` (default 2, `-1` = unlimited, `0` = the node only), `window`; per node `{type, name, id, members, derived, mods, children}` |
+| `tc_get_selected_node` | ReadOnly | Optional `window`; the currently selected node (same selection an inspector shows), or null |
+| `tc_set_node_members` | Control | Write `members` of a node by `id`; optional `mod` targets an attached Mod by short type name; optional `window` |
+| `tc_select_node` | Control | Select a node by `id` (0 clears) — drives inspector selection; optional `window` |
 
 (Control includes ReadOnly; use a dev build or the grant in Step 5.)
 
@@ -148,30 +195,45 @@ curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
 Per-node JSON:
 
 ```json
-{"type":"UIButton","id":1,
- "members":{"pos":[50,50,0],"globalPos":[50,50,0],"rotation":[0,0,0],
-            "scale":[1,1,1],"visible":true,"active":true},
- "mods":[{"type":"LayoutMod","members":{"spacing":4.0,"padding":[5,5,5,5]}}],
+{"type":"UIButton","name":"startButton","id":1,
+ "members":{"pos":[50,50,0],"globalPos":[50,50,0],
+            "rotation":[0,0,0],"rotationDeg":[0,0,0],
+            "scale":[1,1,1],"visible":true,"active":true,
+            "size":[120,40],"clipping":false},
+ "derived":["globalPos","rotationDeg"],
+ "mods":[{"type":"LayoutMod","members":{"direction":"Vertical","spacing":4.0,
+          "crossAxis":"Fill","mainAxis":"Content","paddingLeft":5.0,"paddingTop":5.0,
+          "paddingRight":5.0,"paddingBottom":5.0}}],
  "childCount":10}
 ```
 
-- **Encoding:** Vec3 = `[x,y,z]`, Color = `[r,g,b,a]` (0–1), **rotation in degrees**
-  (euler XYZ — the one MCP-facing exception to TrussC's radian convention).
-- `depth` limits recursion; where children are cut off, `childCount` tells you how
+The reply wraps the root as `{"status":"ok","tree":{...}}`. Framework types carry their
+namespace (`"trussc::RectNode"`); your own classes appear by their plain name.
+
+- **Encoding:** Vec3 = `[x,y,z]`, Vec2 = `[x,y]`, Color = `[r,g,b,a]` (0–1), enums as
+  their label string. **`rotation` is in radians** (euler XYZ), like everywhere else in
+  TrussC; `rotationDeg` is the same rotation in degrees.
+- `derived` names the members that are computed from others (`globalPos` from `pos`,
+  `rotationDeg` from `rotation`). Their values sit in `members` with the rest and can
+  be written too; if one call gives both a derived value and its source, the source wins.
+- RectNode adds `size` and `clipping`. `name` appears only when the node has one.
+- `depth` limits recursion (default 2 child levels); where children are cut off, `childCount` tells you how
   many were omitted — drill in with `tc_get_node_tree {"id": <that node's id>}`.
 - `mods` lists attached Mods as `{type, members}` — a Mod's `TC_REFLECT`ed members
-  (e.g. LayoutMod spacing/padding, TweenMod params) are included.
+  (e.g. LayoutMod spacing and paddings, TweenMod params) are included.
 - Give nodes names (`setName("scoreLabel")`) — trees with names are vastly easier to
   navigate than type-only dumps.
 
 ```bash
-# Move, rotate, and scale node id=1 — applied immediately, next frame shows it
+# Move, rotate (15 degrees, via the derived rotationDeg), and scale node id=1 —
+# applied immediately, next frame shows it. "rotation" would take radians.
 curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","method":"tools/call","id":4,"params":{"name":"tc_set_node_members","arguments":{"id":1,"members":{"pos":[420,420,0],"rotation":[0,0,15],"scale":[1.3,1.3,1.3]}}}}'
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":4,"params":{"name":"tc_set_node_members","arguments":{"id":1,"members":{"pos":[420,420,0],"rotationDeg":[0,0,15],"scale":[1.3,1.3,1.3]}}}}'
 ```
 
 The response reports `applied` / `skipped` / `readOnly` / `unknown` keys plus the node's resulting
-members — you get read-back confirmation for free.
+members — you get read-back confirmation for free. Check `unknown`: a misspelled member
+name is reported there, not as an error.
 
 ### The live-tuning loop (no rebuilds)
 
@@ -194,8 +256,8 @@ without `--mcp` for distribution; any explicit code grant still applies.
 
 ### Exposing your own members: TC_REFLECT
 
-Base `Node` reflects `pos`, `globalPos`, `rotation`, `scale`, `visible`, `active`.
-Any member your own class exposes via a `TC_REFLECT` block joins them — readable in
+Base `Node` reflects `pos`, `rotation`, `scale`, `visible`, `active`, plus the derived
+`globalPos` and `rotationDeg`; `RectNode` adds `size` and `clipping`. Any member your own class exposes via a `TC_REFLECT` block joins them — readable in
 `tc_get_node_tree`, writable via `tc_set_node_members`, and editable in tcxNodeInspector.
 
 One macro, `TC_VALUE`, covers everything — the arity decides the behavior:
@@ -223,6 +285,8 @@ struct Enemy : Node {
   `TC_REFLECT_ROOT(Self) { ... }`.
 - Supported types: float, int, bool, string, Vec2, Vec3, Color, and enums
   (`TC_ENUM_LABELS` gives them human-readable labels; without it they travel as int).
+- `TC_DERIVED(name, getter, setter)` declares a value computed from other members
+  (like Node's `globalPos`): it is listed in `derived`, can be edited, and is not saved.
 
 Reflect your tuning parameters and the live-tuning loop covers game/app variables,
 not just transforms. The same works in Mods — `TC_REFLECT(MyMod, Mod) { ... }`;
@@ -243,9 +307,10 @@ This works without `TRUSSC_MCP=1`; `TRUSSC_MCP=0` prevents the listener. Prefer 
 dev build for temporary verification. If adding a code grant, mention it in your report.
 
 Compatibility only (deprecated, removal in v1.0.0): `registerInspectionTools()`
-aliases `setToolLevel(ReadOnly)`; `registerControlTools()` and
-`registerDebuggerTools()` alias `setToolLevel(Control)`. `enableDebugger()` is a
-no-op. New code should use the grant API.
+grants ReadOnly; `registerControlTools()` and `registerDebuggerTools()` grant
+Control. Unlike `setToolLevel()`, they do **not** open the HTTP listener: that still
+needs `TRUSSC_MCP=1` or `mcp::startHttpServer()`. `enableDebugger()` is a no-op.
+New code should use `setToolLevel()`.
 
 | Tool | Arguments | Notes |
 |------|-----------|-------|
@@ -253,7 +318,10 @@ no-op. New code should use the grant API.
 | `tc_mouse_click` | `x`, `y`; `button`, `shift`, `ctrl`, `alt`, `super` (opt) | button defaults to 0 (left), 1 = right, 2 = middle. Press+release fire back-to-back |
 | `tc_mouse_press` / `tc_mouse_release` | `x`, `y`; `button` (opt, default 0) | hold/release a button — bracket a drag gesture |
 | `tc_mouse_scroll` | `dx`, `dy` | |
-| `tc_key_press` / `tc_key_release` | `key`; `shift`, `ctrl`, `alt`, `super` (opt) | sokol_app keycode — letters are UPPERCASE (`'A'` = 65); pair press/release flags |
+| `tc_key_press` / `tc_key_release` | `key`; `shift`, `ctrl`, `alt`, `super` (opt) | sokol_app keycode — letters are UPPERCASE (`'A'` = 65), Space 32, Esc 256, Enter 257, arrows Right/Left/Down/Up 262–265. A modifier flag on press also presses that modifier key; give the same flag on release to let it go |
+| `tc_type_text` | `text` | Delivers UTF-8 text as character input (no key press/release events) — for text fields |
+
+All of these take an optional `window` (see Step 2) and `x`, `y` in window points.
 
 **Drag recipe** (EasyCam orbit, slider drags, node dragging):
 `tc_mouse_press(x0,y0)` → `tc_mouse_move(x1,y1,button:0)` × N steps → `tc_mouse_release(xN,yN)`.
@@ -265,7 +333,7 @@ curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"tc_mouse_click","arguments":{"x":100,"y":200}}}'
 ```
 
-Pattern: inject input → screenshot → Read → assert the expected change happened.
+Pattern: inject input → screenshot → look at it → assert the expected change happened.
 
 ## Step 6: ImGui — Inspect and Drive the GUI (tcxImGui)
 
@@ -278,10 +346,12 @@ raw mouse injection:
 - You can set values **directly and exactly**: type `0.85` into a slider instead of
   trying to hit the right pixel with a synthetic drag.
 
-**Raw `tc_mouse_click` does NOT reach ImGui widgets** (no sapp_event path) — always use
-these tools for ImGui UIs.
+**Prefer these tools over raw `tc_mouse_click` for ImGui UIs.** A click at pixel
+coordinates depends on where the panel happens to be and how it is laid out; the
+label-based tools do not.
 
-Requirements: tcxImGui addon + `imguiSetup()` in `setup()`. Tools register
+Requirements: tcxImGui addon + `tcx::imgui::setup()` in `setup()` (the old
+`imguiSetup()` is deprecated). Tools register
 regardless of grant; registration does not open HTTP. Widget/touched queries
 require ReadOnly; interaction/reset requires Control. The registration message
 `[MCP] ImGui tools registered (...)` uses `logNotice()` (desktop stdout).
@@ -294,14 +364,14 @@ curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
 ```
 
 Returns widgets drawn in the last frame of each ImGui context. Optional `window`
-filters by panel name; `windowId` filters by OS window (`tc_list_windows` index).
+filters by panel name; `windowId` filters by OS window (a positive ID from `tc_list_windows`).
 Example fields (rectangles and extra value metadata omitted here):
 
 ```json
 {"widgets":[
-  {"label":"Slider","window":"Settings","windowId":0,"type":"input","widget":"slider","valueType":"float","value":0.85,"touched":false},
-  {"label":"Click me!","window":"Settings","windowId":0,"type":"button","touched":false},
-  {"label":"Show Demo","window":"Settings","windowId":0,"type":"checkbox","checked":false,"value":false,"touched":false}
+  {"label":"Slider","window":"Settings","windowId":1,"type":"input","widget":"slider","valueType":"float","value":0.85,"touched":false},
+  {"label":"Click me!","window":"Settings","windowId":1,"type":"button","touched":false},
+  {"label":"Show Demo","window":"Settings","windowId":1,"type":"checkbox","checked":false,"value":false,"touched":false}
 ],"count":3}
 ```
 
@@ -348,8 +418,8 @@ Expose tuning parameters as ImGui widgets (sliders, checkboxes) during developme
 then verification becomes a parameter sweep without recompiling:
 
 1. `tcx_imgui_get_widgets` → find `Exposure` slider
-2. `tcx_imgui_input` `Exposure` = `0.5` → screenshot → Read
-3. `tcx_imgui_input` `Exposure` = `2.5` → screenshot → Read → compare
+2. `tcx_imgui_input` `Exposure` = `0.5` → screenshot → look at it
+3. `tcx_imgui_input` `Exposure` = `2.5` → screenshot → look at it → compare
 4. Assert the visual change matches the criterion; report with both screenshots
 
 For hand tuning, `tcx_imgui_get_touched` (ReadOnly, no args) reports edited values
@@ -385,6 +455,59 @@ Registration never opens HTTP. Resources have no tool level: a full listener
 exposes registered resources, while the environment-only health endpoint hides
 them. Remove development-only resources if they should not be exposed.
 
+## Logs: tc_get_logs (ReadOnly)
+
+When something looks wrong, read the app's log before guessing. Shader compile errors
+and missing files show up here.
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":6,"params":{"name":"tc_get_logs","arguments":{"level":"warning","last":20}}}'
+```
+
+All arguments are optional: `level` (minimum: `error`, `warning`, `notice` (default),
+`verbose`), `module` (exact name), `contains` (case-insensitive substring), `context`
+(lines around each match, max 20), `last` (newest N, default 50, max 500), `since`
+(only entries with a larger `seq`, for paging). It keeps recent lines only, and only
+while the MCP server runs. For a complete record, set `TRUSSC_LOG_FILE=/path/app.log`
+(or call `setLogFile()` in the app) and read the file.
+
+## Profiler: tc_get_profile (Control)
+
+When the frame rate drops, measure instead of guessing. The profiler samples the
+main thread (up to 1000 times a second) and reports which functions, which node
+instances and which classes the time went to. Every action needs **Control**.
+
+```bash
+# start, exercise the slow part for a few seconds, then read
+curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":7,"params":{"name":"tc_get_profile","arguments":{"action":"start"}}}'
+curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":8,"params":{"name":"tc_get_profile","arguments":{"seconds":5,"topN":15}}}'
+curl -s -X POST http://127.0.0.1:8080/mcp -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":9,"params":{"name":"tc_get_profile","arguments":{"action":"stop"}}}'
+```
+
+Arguments (all optional): `action` = `read` (default) / `start` / `stop` / `reset`;
+`seconds` = trailing part of the recording to report (default 0 = everything kept);
+`topN` = rows per list (default 20); `tree` = include a call tree, with
+`treeMinSamples`; `thread` = another thread's ID (default main); on `start`,
+`sampleHz` (default and max 1000) and `windowSeconds` (how much history to keep,
+default 60). The reply lists `functions` (by self time), `nodes`, `classes` and
+`threads`; check `supported` and `running` first.
+
+- **Build type matters.** The profiler is compiled into every build type except
+  Release and MinSizeRel. `trusscli build` defaults to RelWithDebInfo, which has it.
+- **Hot reload skews the numbers.** On macOS and Linux a hot-reload build compiles your
+  code unoptimized, so your own functions look slower than they are. For real costs,
+  profile a normal RelWithDebInfo build without hot reload.
+- Platforms: macOS and Linux desktop (arm64 / x86-64) and Windows x64. Not on the web.
+- From C++ (main thread): `startProfiling()`, `stopProfiling()`, `resetProfiling()`,
+  `isProfiling()`, `isProfilingSupported()`, and `Profile p = getProfile();`
+  (`p.functions`, `p.nodes`, `p.classes`, `p.samples`).
+- For a person, the same data is in **TrussC Hub → Monitor → PROFILER**
+  (`docs/guides/TrussC_Hub.md` in the TrussC repo).
+
 ## Step 8: Clean Up
 
 ```bash
@@ -417,7 +540,7 @@ Verdict: COMPLETE | COMPLETE WITH NOTES | BLOCKED
 | Criterion | Method | Result |
 |-----------|--------|--------|
 | Clicking Start begins the game | tcx_imgui_click "Start" + get_state | PASS |
-| Score renders top-right | tc_save_screenshot → Read | PASS |
+| Score renders top-right | tc_save_screenshot → viewed | PASS |
 | Handles 0-item edge case | not run | UNVERIFIED |
 
 Notes: <caveats, screenshots paths, anything the user should look at>

@@ -15,9 +15,9 @@ drawTriangle(x1, y1, x2, y2, x3, y3)
 drawPoint(x, y)
 
 // 3D
-drawBox()
-drawSphere(radius, resolution)
-drawCone(radius, height, resolution)
+drawBox(size)  or  drawBox(w, h, d)       // no zero-argument form
+drawSphere(radius, resolution = 16)
+drawCone(radius, height, resolution = 16)
 ```
 
 Most accept Vec3/Vec2 overloads too.
@@ -26,7 +26,7 @@ Most accept Vec3/Vec2 overloads too.
 
 ---
 
-## Curves & Bézier  *(v0.5.2+)*
+## Curves & Bézier
 
 Strokes only — open curves can't be filled. Segment count comes from the
 current `CurveStyle` (see **Curve Quality** under Style below).
@@ -64,7 +64,7 @@ p.close();                                     // closes current subpath
 p.moveTo(40, 40);                              // start subpath 1 (e.g. hole)
 p.lineTo(60, 40); p.lineTo(50, 60); p.close();
 
-p.draw();          // per-subpath fill (convex-only) + 1px stroke
+p.draw();          // follows fill()/noFill(): convex-only fill, or a 1px outline
 p.drawStroke();    // per-subpath thick stroke via StrokeMesh
 p.drawFill();      // earcut tessellation: concave + holes (outer + direct
                    // children become holes, grandchildren = new islands)
@@ -92,35 +92,45 @@ setBlendMode(BlendMode::Add)       // additive (glows, trails)
 setBlendMode(BlendMode::Multiply) / Screen / Subtract / Disabled
 ```
 
-**Depth gotcha (3D scenes):** every blend pipeline — Alpha, Add, even
-`Disabled` — is built WITHOUT depth state, so depth write/test are off while
-one is loaded. Only the 3D pipeline (loaded by the frame's screen setup
-and by `EasyCam::begin()`) writes depth. After using a blend mode for an
-effect *inside* a 3D scene, switching to another blend mode does NOT bring
-depth back — everything drawn afterwards composites in submission order
-(typical symptom: a box's unlit bottom face overdraws its lit front face,
-which looks like "this face is black and no light affects it").
+`BlendMode::Custom` uses the descriptor set with `setCustomBlendDesc(BlendDesc)`.
+`getBlendMode()` / `resetBlendMode()` query and restore. A custom `Shader` draw
+follows the current blend mode too.
 
-There is **no public API to re-enable depth mid-scene** (a public
-`enableDepthTest()` is on the roadmap). Structure the frame instead:
+**Depth and blend modes (3D scenes):** blend pipelines have depth test/write
+OFF by default; the depth flag is a separate, persistent setting.
 
 ```cpp
-// Order the frame: depth-tested 3D first, blended effects last
-cam.begin();
-drawSolidGeometry();       // depth-tested (3D pipeline)
-setBlendMode(BlendMode::Add);
-drawGlowyDots();           // blended, no depth — draw these LAST in the scope
-cam.end();
-
-// Need depth-tested 3D again? Start a new camera scope:
-setBlendMode(BlendMode::Alpha);
-cam.begin();               // reloads the depth-enabled 3D pipeline
-drawMoreGeometry();
-cam.end();
+enableDepthTest();     // depth test (LESS_EQUAL) for the current and later blend modes
+disableDepthTest();    // back to the default
+isDepthTestEnabled();
 ```
 
-2D drawing after the 3D scene (HUD) is unaffected — it *wants* the no-depth
-alpha pipeline.
+- `EasyCam::begin()` saves the flag and enables it, keeping the current blend
+  mode; `end()` restores it. Inside a camera scope `setBlendMode()` stays
+  depth-tested.
+- Without a camera, the frame starts on the depth-tested 3D pipeline, and an
+  explicit `setBlendMode()` replaces it with a blend pipeline (depth off unless
+  the flag is on). Call `enableDepthTest()` after the change to keep depth.
+  `pushStyle()` / `popStyle()` / `resetStyle()` alone do not drop it.
+- `Add`, `Screen`, `Multiply`, `Subtract` test depth without writing it.
+  `Alpha` and `Disabled` write it. Translucent `Alpha` writes depth too, and
+  draws are not sorted: draw opaque first, translucent back to front.
+- The flag persists across frames and Fbo passes. Call `disableDepthTest()`
+  before a 2D overlay (HUD, text) so it draws on top.
+
+```cpp
+cam.begin();
+drawSolidGeometry();              // depth-tested
+setBlendMode(BlendMode::Add);
+drawGlowyDots();                  // tested against the geometry, no depth write
+setBlendMode(BlendMode::Alpha);
+cam.end();
+
+disableDepthTest();               // HUD on top: 2D sits at z=0 and can hide behind 3D otherwise
+drawHud();
+```
+
+Stencil is style state as well: `setStencilDesc(StencilDesc)` / `resetStencilDesc()`.
 
 ### Color
 
@@ -153,6 +163,10 @@ Fill and stroke are **mutually exclusive**.
 setStrokeWeight(float)
 setStrokeCap(StrokeCap)            // Butt, Round, Square
 setStrokeJoin(StrokeJoin)          // Miter, Round, Bevel
+
+// Points of a Mesh drawn in PrimitiveMode::Points
+setPointSize(float px)             // logical pixels
+setPointStyle(PointStyle)          // Square (default), Round, Pixel (true 1px)
 ```
 
 ### Style Stack
@@ -161,18 +175,19 @@ setStrokeJoin(StrokeJoin)          // Miter, Round, Bevel
 pushStyle()                        // Save color, fill/stroke, textAlign
 popStyle()                         // Restore
 resetStyle()
+
+auto st = scopedStyle();           // RAII: pushStyle() now, popStyle() at scope end
 ```
 
 ### Curve Quality
 
 One knob controls segment count for **circle, ellipse, roundedRect,
-squircle, arc, bezier, curve, and `Path` curves** — all routed through
-`decideCircleSegments` / `decideArcSegments`.
+squircle, arc, bezier, curve, and `Path` curves**.
 
 ```cpp
-setCurveTolerance(0.5f);          // adaptive (default): target pixel error.
-                                  // accounts for scale()/zoom, so curves
-                                  // stay smooth when transformed.
+setCurveTolerance(0.5f);          // adaptive mode (the default mode, default
+                                  // value 0.1): target pixel error. Accounts
+                                  // for scale()/zoom, so curves stay smooth.
 setCurveResolution(24);           // fixed segment count regardless of zoom.
 
 setCircleResolution(20);          // deprecated alias — forwards to
@@ -205,7 +220,7 @@ color.toHSB()       // ColorHSB
 color.toOKLab()     // ColorOKLab
 color.toOKLCH()     // ColorOKLCH
 
-// Predefined (~120 named colors)
+// Predefined named colors
 colors::white, colors::black, colors::cornflowerBlue, colors::salmon ...
 ```
 
@@ -216,13 +231,18 @@ colors::white, colors::black, colors::cornflowerBlue, colors::salmon ...
 ### Bitmap String (built-in fixed font)
 
 ```cpp
-drawBitmapString(text, x, y)
-drawBitmapString(text, x, y, scale)
+drawBitmapString(text, x, y)                 // screen-fixed: ignores rotation/scale
+drawBitmapString(text, x, y, false)          // screenFixed = false: follows the matrix
+drawBitmapString(text, x, y, 2.0f)           // scale. Pass a float: an int literal
+                                             // is ambiguous with the bool overload
 drawBitmapString(text, x, y, hAlign, vAlign)
+drawBitmapStringHighlight(text, x, y, background, foreground)  // text on a filled box
+// Each also takes a Vec3 pos instead of x, y.
 
 getBitmapStringWidth(text)
 getBitmapStringHeight(text)
-getBitmapFontHeight()              // ~18px
+getBitmapStringBBox(text) -> Rect
+getBitmapFontHeight()              // 16 (13px glyph + padding)
 
 setTextAlign(Direction h, Direction v)
 setBitmapLineHeight(float)
@@ -381,9 +401,13 @@ resetMatrix()
 translate(x, y)  or  translate(x, y, z)  or  translate(Vec3)
 rotate(radians)                         // Z-axis
 rotateX(radians); rotateY(radians); rotateZ(radians);
+rotateDeg(degrees); rotateXDeg(degrees); ...   // degree variants
 scale(s)  or  scale(sx, sy)  or  scale(sx, sy, sz)
 
-getCurrentMatrix() -> Mat4
+getMatrix() -> Mat4                     // getCurrentMatrix() is deprecated
+setMatrix(Mat4); multMatrix(Mat4)
+
+auto m = scopedMatrix();                // RAII: pushMatrix() now, popMatrix() at scope end
 ```
 
 ---
@@ -406,6 +430,12 @@ pix.getDataF32();                  // float* (if F32 format)
 pix.getColor(x, y);
 pix.setColor(x, y, Color);
 pix.clone();                       // Deep copy
+
+// In-place edits (CPU)
+pix.halve();                       // 2x2 box average
+pix.resize(w, h);                  // box on downscale, bicubic on upscale
+pix.crop(x, y, w, h);
+pix.mirror(horizontal, vertical);  // also mirrorH(), mirrorV()
 
 // No copy constructor — use std::move()
 Pixels p2 = std::move(pix);
@@ -456,7 +486,8 @@ Main thread only. Combines Pixels + Texture.
 
 ```cpp
 Image img;
-img.load("/path/to/image.jpg");    // Creates Immutable texture
+img.load("/path/to/image.jpg");    // Creates Immutable texture (load(path, true) for mipmaps)
+img.loadAsync("/path/to/image.jpg");  // decode off the main thread
 img.allocate(w, h, 4);             // Creates Dynamic texture
 
 img.draw(x, y);
@@ -465,8 +496,12 @@ img.draw(x, y, w, h);
 // Pixel manipulation
 img.getColor(x, y);
 img.setColor(x, y, Color);
-img.getPixels();                   // Pixels& reference
-img.update();                      // Sync pixel changes to GPU
+img.update();                      // Sync setColor() changes to GPU
+img.getPixels();                   // Pixels& reference. After editing through it:
+img.setDirty(); img.update();      // update() does nothing unless dirty
+
+// These rebuild and upload the texture themselves — no update() needed
+img.halve(); img.resize(w, h); img.crop(x, y, w, h); img.mirror(h, v);
 
 img.save("/path/to/output.png");
 img.clear();
@@ -481,6 +516,7 @@ Main thread only.
 ```cpp
 Fbo fbo;
 fbo.allocate(w, h, sampleCount = 1);  // sampleCount > 1 for MSAA
+                                      // then: TextureFormat = RGBA8, mipmaps = false
 
 fbo.begin();                    // Start rendering to fbo
 fbo.begin(r, g, b, a);         // With clear color
@@ -492,9 +528,12 @@ fbo.save("screenshot.png");
 
 fbo.getTexture();               // For shader binding
 fbo.copyTo(Image&);             // Readback to Image
+fbo.readPixels(Pixels&);        // Readback to Pixels (after end())
 ```
 
-**Nested Fbo not supported** (sokol limitation).
+Nested Fbos work: `begin()` on another Fbo inside an active one is fine.
+Beginning the same Fbo again inside itself is refused. Each Fbo keeps its own
+matrices, camera and clipping.
 
 ---
 

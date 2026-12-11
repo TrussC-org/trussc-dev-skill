@@ -5,24 +5,24 @@
 App inherits from RectNode. Entry point:
 
 ```cpp
-int main() {
-    WindowSettings settings;
-    settings.setSize(1280, 720).setTitle("My App");
-    TC_RUN_APP(MyApp, settings);
-}
-
 class MyApp : public App {
     void setup() override { }
     void update() override { }
     void draw() override { }
 };
+
+int main() {
+    WindowSettings settings;
+    settings.setSize(1280, 720).setTitle("My App");
+    return TC_RUN_APP(MyApp, settings);
+}
 ```
 
 `TC_RUN_APP` is the universal entry point macro. It automatically selects between static linking and hot reload mode.
 
 ### Hot Reload
 
-Edit source files and see changes live without restarting the app. Supported on macOS (.dylib) and Linux (.so).
+Edit source files and see changes live without restarting the app. Supported on macOS (.dylib), Linux (.so) and Windows (.dll).
 
 **Enable:** Add `TC_HOT_RELOAD(YourAppClass)` at the top of your App's `.cpp` file:
 
@@ -45,7 +45,9 @@ void tcApp::draw() { ... }
 
 **Limitations:**
 - State is not preserved across reloads (setup() re-runs)
-- Not supported on Windows, Wasm, iOS, Android (falls back to static mode)
+- Not supported on Wasm, iOS, Android (falls back to static mode)
+- Stop your own threads, timers and async work in `events().hotReloadUnload`;
+  the reload does not wait for them
 - `main.cpp` changes require a full restart
 
 **When to use:** During iterative development — tweaking visuals, layout, animations, shader parameters. Saves significant time compared to full restart cycles.
@@ -64,17 +66,24 @@ virtual void exit()                    // Before cleanup, save settings here
 virtual void keyPressed(int key)
 virtual void keyReleased(int key)
 
-// Mouse (screen coordinates)
-virtual void mousePressed(Vec2 pos, int button)
-virtual void mouseReleased(Vec2 pos, int button)
+// Mouse (screen coordinates): e.pos, e.button (MouseButton::Left/Right/Middle)
+virtual void mousePressed(const MouseEventArgs& e)
+virtual void mouseReleased(const MouseEventArgs& e)
 virtual void mouseMoved(Vec2 pos)
-virtual void mouseDragged(Vec2 pos, int button)
+virtual void mouseDragged(const MouseDragEventArgs& e)
 virtual void mouseScrolled(Vec2 delta)
 
 // Window / IO
 virtual void windowResized(int width, int height)
-virtual void filesDropped(const vector<string>& files)
+virtual void windowFocusChanged(bool focused)
+virtual void filesDropped(const vector<filesystem::path>& files)
 ```
+
+The old `mousePressed(Vec2 pos, int button)` forms (also released/dragged) are
+deprecated and go away in v1.0. `filesDropped(const vector<string>&)` is deleted.
+Richer forms exist too: `keyPressed(const KeyEventArgs&)`, `mouseMoved(const
+MouseMoveEventArgs&)`, `mouseScrolled(const ScrollEventArgs&)`, `charInput`,
+`touchPressed/Moved/Released`. Quit with `exitApp()`.
 
 Events dispatch to both App virtual methods AND the node scene graph.
 
@@ -93,6 +102,9 @@ settings.highDpi = true;           // Retina support
 settings.pixelPerfect = false;     // Logical coords vs framebuffer pixels
 settings.sampleCount = 4;          // MSAA
 settings.fullscreen = false;
+settings.decorated = true;         // false: borderless
+settings.visible = true;           // false: start hidden
+settings.quitOnClose = false;
 ```
 
 ### Runtime
@@ -105,9 +117,9 @@ getWindowWidth(); getWindowHeight(); getWindowSize() -> Vec2
 getAspectRatio()
 getDpiScale()                      // 2.0 on Retina
 
-// Window position (macOS/Windows only; others return IVec2(-1,-1))
-getWindowPosition() -> IVec2       // Screen coords, top-left origin
-setWindowPosition(int x, int y)
+// Window position (macOS / Windows / Linux)
+getWindowPos() -> IVec2            // Screen coords, top-left origin
+setWindowPos(int x, int y)
 ```
 
 ---
@@ -145,8 +157,9 @@ display (e.g. smooth per-frame animation sources driving an otherwise idle UI).
 
 ```cpp
 getElapsedTime()                   // Seconds since start
-getDeltaTime()                     // Seconds since last update() call (real elapsed)
-getFrameRate()                     // FPS based on update frequency (10-frame average)
+getDeltaTime()                     // Seconds per update(): the fixed step under a fixed
+                                   // update rate, measured time otherwise
+getFrameRate()                     // Measured update rate (10-frame average); getFps() is an alias
 getFrameCount()                    // Total update() calls
 getUpdateCount()
 getDrawCount()
@@ -163,7 +176,7 @@ getGlobalMouseX(); getGlobalMouseY()
 getGlobalPMouseX(); getGlobalPMouseY()  // Previous frame
 getMousePos() -> Vec2
 isMousePressed()
-getMouseButton()                   // -1 if none
+getMouseButton()                   // MouseButton; MouseButton::None if none
 ```
 
 ### Keyboard
@@ -209,8 +222,9 @@ Key constants:
 KEY_SPACE, KEY_ESCAPE, KEY_ENTER, KEY_TAB, KEY_BACKSPACE, KEY_DELETE
 KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN
 KEY_F1 ... KEY_F12
-KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT, KEY_LEFT_CONTROL, KEY_LEFT_ALT, KEY_LEFT_SUPER
-MOUSE_BUTTON_LEFT (0), MOUSE_BUTTON_RIGHT (1), MOUSE_BUTTON_MIDDLE (2)
+KEY_LEFT_SHIFT, KEY_LEFT_CONTROL, KEY_LEFT_ALT, KEY_LEFT_SUPER (and KEY_RIGHT_*)
+MouseButton::Left, MouseButton::Right, MouseButton::Middle, MouseButton::None
+(an enum class, not an int; MOUSE_BUTTON_* are deprecated aliases)
 ```
 
 ---
@@ -218,9 +232,11 @@ MOUSE_BUTTON_LEFT (0), MOUSE_BUTTON_RIGHT (1), MOUSE_BUTTON_MIDDLE (2)
 ## Logging
 
 ```cpp
+logVerbose() << "detail";
 logNotice()  << "info message";
 logWarning() << "warning message";
 logError()   << "error message";
+logFatal()   << "fatal message";
 
 logNotice("TAG") << "tagged message";
 ```
@@ -243,7 +259,7 @@ screen-recording / TCC permission** (unlike macOS `screencapture`, which fails
 on locked-down terminals and grabs other windows too).
 
 ```bash
-trusscli build --mcp                        # v0.8 dev build: Control, auto-start
+trusscli build --mcp                        # dev build: Control, auto-start
 BIN=bin/MyApp.app/Contents/MacOS/MyApp        # the real binary, not `open`
 TRUSSC_MCP_PORT=8765 "$BIN" >/tmp/app.log 2>&1 &
 APP_PID=$!
@@ -322,11 +338,11 @@ Vec2::fromAngle(radians, length)  // Static constructor
 ### Utility Functions
 
 ```cpp
-lerp(a, b, t)
+lerp(a, b, t)                      // std::lerp (needs using namespace std)
 clamp(value, min, max)
-map(value, inMin, inMax, outMin, outMax)
-radians(degrees)
-degrees(radians)
+remap(value, inMin, inMax, outMin, outMax)
+deg2rad(degrees)
+rad2deg(radians)
 ```
 
 ---
@@ -383,7 +399,8 @@ callbacks apply — guard shared state with a mutex, never draw from it,
 `AudioEngine::play()` is fine. **Gotcha:** call `cancelAsyncTimer` /
 `cancelAllAsyncTimers` WITHOUT holding the callback's mutex — cancel waits for an
 in-flight callback, which needs that mutex, so holding it deadlocks. `~Node`
-cancels leftovers and waits in-flight. Async is **native only** (real thread).
+cancels leftovers and waits in-flight. Async is **native only** (real thread;
+not on Web).
 
 ### Real-time audio & MIDI callbacks
 
@@ -424,7 +441,7 @@ Guard any state the callback shares with draw()/update() behind a `std::mutex`,
 and keep the returned `EventListener` alive (RAII — dropping it unsubscribes):
 
 ```cpp
-EventListener midiTap_ = midiIn_.onMessage.listen([this](MidiMessage& m){
+EventListener midiTap_ = midiIn_.onMessage.listen([this](tcx::midi::Message& m){
     std::lock_guard<std::mutex> lock(mtx_);   // guards synth + visual state
     if (m.isNoteOn()) voice_.play();          // play() is thread-safe
 });
@@ -471,8 +488,9 @@ Notes:
 
 ```cpp
 setupScreenOrtho()                 // 2D mode
-setupScreenPerspective(fovDeg=45)  // 3D
-setupScreenFov(fovDeg)             // 0=ortho, >0=perspective
+setupScreenPerspective(fovRadians = TAU / 8)  // 3D. Radians: a value like 45 is ignored with a warning
+setupScreenPerspectiveDeg(fovDeg = 45)
+setupScreenFov(fovRadians)         // 0=ortho, >0=perspective; setupScreenFovDeg() for degrees
 
 setNearClip(float); setFarClip(float)
 
@@ -503,7 +521,7 @@ float progress = tween.getProgress(); // 0.0–1.0
 .from(T value)                     // Start value
 .to(T value)                       // End value
 .duration(float seconds)
-.ease(EaseType, EaseMode)          // EaseType: Linear, Quad, Cubic, Quart, Expo, Sine, Elastic, Bounce, Back
+.ease(EaseType, EaseMode)          // EaseType: Linear, Quad, Cubic, Quart, Quint, Sine, Expo, Circ, Back, Elastic, Bounce
 .ease(EaseType in, EaseType out)   // Asymmetric easing
 .delay(float seconds)              // Delay before animation (re-applied each loop)
 .loop(int count = -1)              // -1=infinite, N=repeat N times
@@ -516,7 +534,8 @@ float progress = tween.getProgress(); // 0.0–1.0
 ### Completion Event
 
 ```cpp
-tween.complete->listen([]() {
+// Keep the returned EventListener (a member): dropping it disconnects at once
+EventListener onDone_ = tween.complete->listen([]() {
     // Fires when all loops are done
 });
 ```
@@ -541,7 +560,7 @@ tween.from(0).to(200).duration(0.5)
 // Data path (relative to exe + data root)
 setDataPathRoot(path)
 getDataPath(filename)
-setDataPathToResources()           // macOS bundle Resources/
+setDataPathToResources()           // macOS / iOS bundle Resources/
 
 // Path parsing
 getFileName(path)                  // "dir/test.txt" → "test.txt"

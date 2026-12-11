@@ -5,23 +5,28 @@ addons in an app project, see SKILL.md § Addons.
 
 ## Layout
 
-Minimal layout (matches bundled addons like `tcxBox2d`; full conventions live in
-`addons/tcxTemplate` in the TrussC repo — read it when scaffolding):
+Minimal layout (matches bundled addons like `tcxBox2d`; the template repository
+`TrussC-org/tcxTemplate` on GitHub has the full conventions — read or copy it when
+scaffolding):
 
 ```
 tcxMyAddon/
 ├── src/                # Addon code; .h + .cpp together
 │   └── tcxMyAddon.h    # Umbrella header — users `#include "tcxMyAddon.h"`
-├── example-basic/      # Optional sample (addons.make + shared CMakeLists.txt)
+├── libs/               # Optional vendored / submodule libraries
+├── example-basic/      # Sample (addons.make + shared CMakeLists.txt)
+├── tests/              # Optional console test harness (CI runs it)
 ├── addon.json          # Registry metadata
 └── CMakeLists.txt      # Only when FetchContent / vendored libs need a build
 ```
 
 - Pure header/source addons need no CMakeLists.txt — the parent app picks up `src/` automatically.
-- Public symbols live under `tcx::` (alias of `trussc::ext`).
+- Public symbols live in the addon's own sub-namespace `tcx::<addonname>` (tcxOsc →
+  `tcx::osc`), so two addons can both have a `Client`. Flat `tcx::` survives only as
+  compat aliases in older addons, until v1.0.
 - Full authoring guide: `docs/guides/ADDONS.md` in the TrussC repo.
 
-## MCP tools (v0.8)
+## MCP tools
 
 Register tools during addon setup regardless of the current grant. Only `tc_` is
 reserved for core (registration is rejected); `tcx_` is free for apps and addons.
@@ -54,19 +59,23 @@ listener/environment rules and deprecated aliases.
 TrussC wants more addons — encourage authoring without ceremony. The crawler lists a
 repo automatically when:
 
-1. Repo name matches `^tcx[A-Z]` (e.g. `tcxMyAddon`)
-2. GitHub topic `trussc-addon` is set; repo public, not archived
-3. `addon.json` at repo root
+1. GitHub topic `trussc-addon` is set
+2. Repo is public, not archived
+3. `addon.json` at repo root (even `{}`)
+
+Name the repo `tcx…` (e.g. `tcxMyAddon`) — that is the naming convention.
 
 - Live browser: https://trussc.org/addons/
 - registry.json: `https://raw.githubusercontent.com/TrussC-org/trussc-addons/gh-pages/registry.json`
 
-**addon.json fields** (all optional, but encourage authors to fill in): `description`,
-`author`, `license`, `category`, `keywords`, `platforms`, `screenshot`, `demo_url`,
-`trussc_version`, `dependencies`. Categories come from a fixed set (`3d`, `ai`,
-`algorithms`, `animation`, `bridges`, `computer-vision`, `game`, `graphics`, `gui`,
-`hardware`, `machine-learning`, `network`, `physics`, `sound`, `typography`,
-`utilities`, `video`, `web`, `misc`). Dependencies declare other addons with optional
+**addon.json fields** (all optional, but encourage authors to fill in): `name`,
+`description`, `version` (falls back to the latest git tag), `author`, `license`,
+`category`, `keywords`, `platforms` (`macos`, `win`, `linux`, `web`, `android`, `ios`),
+`screenshot`, `demo_url`, `trussc_version`, `dependencies`. Categories come from a
+fixed set (`3d`, `ai`, `algorithms`, `animation`, `bridges`, `computer-vision`, `game`,
+`graphics`, `gui`, `hardware`, `machine-learning`, `network`, `physics`, `sound`,
+`typography`, `utilities`, `video`, `web`); anything else, or no category, is listed
+as `misc` — don't declare `misc` yourself. Dependencies declare other addons with optional
 tag/branch/commit pinning — `trusscli addon clone` walks the graph recursively with
 y/n prompts.
 
@@ -77,13 +86,15 @@ publication checklist:
 
 - `addon.json` filled: `description`, `author`, `license`, `category` (fixed list),
   `keywords`, `screenshot` if visual. `{}` is technically enough but won't be discoverable.
-- A LICENSE file. Without it, others legally can't use the addon.
+- A LICENSE file. Without it, others legally can't use the addon. If the addon
+  vendors third-party code, list those licenses in a `LICENSES.md` as well.
 - A README — even a few lines: what it does, how to include it, one snippet.
 - Run it on the **current** TrussC release. **Don't set `trussc_version`** unless the
   addon truly can't run on the latest — leaving the field out means "works on the
   latest", which is the intended default. Treat `trussc_version` as a niche escape
   hatch, not standard practice.
-- `platforms` lists only platforms you actually tested.
+- `platforms` lists only platforms you actually tested (omit the field if untested —
+  an empty array means "none").
 
 ## Before suggesting the `trussc-addon` topic — light readiness check, NOT a gate
 

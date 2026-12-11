@@ -25,13 +25,19 @@ auto  arr = j["weather"];                  // iterate, arr[0]["id"].get<int>() .
 
 saveJson(j, "out.json", 2);                // indent 2; pass -1 for compact
 string s = toJsonString(j, -1);
+
+Json cfg;                                  // checked forms: fill `cfg`, return a LoadResult
+if (!loadJson("config.json", cfg)) { /* missing or invalid */ }
 ```
 
 - `.value(key, default)` returns `default` only when the key is **missing**. If the
   key exists but has the wrong type it **throws** — wrap untrusted/remote JSON in
   `try/catch`.
-- On parse failure `loadJson`/`parseJson` log an error and return a null `Json()`.
-  Guard with `j.is_object()` / `j.is_null()` before use.
+- On parse failure the one-argument `loadJson`/`parseJson` log an error and return a
+  null `Json()`. Guard with `j.is_object()` / `j.is_null()` before use, or use the
+  `loadJson(path, out)` / `parseJson(str, out)` overloads, which return a `LoadResult`.
+- `saveJson`, `Xml::save` and `saveTextFile` return a `SaveResult` (`ok()`, `message`,
+  converts to `bool`): `if (!saveJson(j, "out.json")) logError() << "save failed";`
 - `tcJsonReflect.h` bridges `TC_REFLECT` members <-> JSON (read/write reflectors).
 
 ## XML — `tcXml.h` (pugixml)

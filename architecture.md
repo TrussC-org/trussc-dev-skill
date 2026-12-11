@@ -43,8 +43,8 @@ public:
     EnemyShip(float speed) : speed_(speed) {}   // plain members in constructor
 
     void setup() override {
-        // runs once before first update/draw; shared_ptr is complete here,
-        // so addChild()/addMod()/callEvery() are safe (NOT in the constructor!)
+        // runs once when the node joins a live tree; shared_ptr is complete
+        // here, so addChild()/addMod()/callEvery() are safe (NOT in the constructor!)
         addChild(make_shared<HealthBar>());
         callEvery(2.0, [this]() { fire(); });
     }
@@ -74,27 +74,29 @@ private:
 Key rules:
 
 - **Constructor = plain state, `setup()` = tree work.** `addChild()` in a constructor
-  crashes (`weak_from_this()` not ready). `setup()` is auto-deferred to before the
-  node's first update/draw, even when added mid-frame.
+  asserts (`weak_from_this()` not ready). `setup()` runs once, when the node joins a
+  tree that is already set up — i.e. inside `addChild()` — so set a child's values
+  *before* adding it. Added to a parent that isn't set up yet, it waits for the parent.
 - **Draw in local coordinates.** Never compute "where am I on screen" — set the node's
   transform (`setPos`/`setRot`/`setScale`) and draw around (0,0). Children inherit the
   transform automatically. `getMouseX()/getMouseY()` inside a node are local too.
 - **Input is opt-in:** call `enableEvents()` — neither base `Node` nor plain `RectNode`
   enables it (only ready-made interactive widgets like `RectNodeButton` and
   `ScrollContainer` do, in their constructors). A forgotten `enableEvents()` means the
-  node silently never receives mouse events. Mouse events arrive in local coords;
-  return `true` to consume.
+  node silently never receives mouse events. Mouse events arrive in local coords
+  (`e.pos`; `e.button` is a `MouseButton`); return `true` to consume.
 - **Lifecycle:** `destroy()` marks the node dead (removed safely later); `cleanup()` is
   the teardown hook; `setActive(false)` disables update+draw+events for the subtree;
-  `setVisible(false)` hides but keeps updating.
+  `setVisible(false)` hides the subtree (no draw, no mouse hits) but keeps updating.
 
 ### Node or RectNode?
 
-- **`RectNode`** — anything 2D-UI-ish: it has `setSize()`, rect hit-testing, events
-  enabled by default, `setClipping(true)` scissor, `onSizeChanged()`, and per-instance
-  `mousePressed`/`mouseDragged`… `Event` members you can listen to from outside.
+- **`RectNode`** — anything 2D-UI-ish: it has `setSize()`, rect hit-testing (once
+  `enableEvents()` is called), `setClipping(true)` scissor, `onSizeChanged()`, and
+  per-instance `mousePressed`/`mouseDragged`… `Event` members you can listen to from
+  outside. `RectNodeButton` is the ready-made clickable one (state colors, `label`).
 - **`Node`** — pure behavior, 3D content, or free-form 2D geometry. No size; override
-  `hitTest(Ray localRay, float& outDistance)` if it needs custom picking.
+  `hitTest(const Ray& localRay, float& outDistance)` if it needs custom picking.
 
 ### Hierarchy = code separation
 
@@ -115,19 +117,20 @@ tcApp (root)
 - **Scene switching:** keep scenes as siblings and toggle `setActive()` — an inactive
   subtree costs nothing and receives no events.
 - **Draw order** is sibling order (`moveToFront()`/`moveToBack()` to reorder).
-- Mutating the tree during update/draw/dispatch is safe (children are snapshotted;
-  `destroy()` and removals are deferred).
+- Mutating the tree during update/draw/dispatch is safe (the traversals iterate a
+  snapshot of the children). `destroy()` is deferred; `removeChild()` erases at once.
 - To *see* the structure while building it, drop in **tcxNodeInspector** (bundled
   addon): a Unity-style hierarchy + inspector + gizmo over the live tree. Great for
   checking that your decomposition actually looks like the diagram above. It's a
   singleton (no instance, no member) driven by a static API, so it runs itself from one
-  line in `setup()`: `NodeInspector::attach(KEY_F1)` — inits imgui and draws its own
+  line in `setup()`: `Inspector::attach(KEY_F1)` (namespace `tcx::nodeinspector`; the
+  old name `NodeInspector` is a deprecated alias) — inits imgui and draws its own
   frame on the live root (`getRootNode()`) every frame, F1 toggles it, no `draw()` code
-  needed. Pass a subtree to scope it (`attach(myRoot, KEY_F1)`); the call returns the
+  needed. Pass a subtree to scope it (`attach(*myRoot, KEY_F1)`, it takes a `Node&`); the call returns the
   singleton so it chains into the instance API (`.setAccent(...)`). More keys via
   `setToggleKey`/`addToggleKey`/`clearToggleKeys`. attach() OWNS the imgui frame, so if
   your app already drives imgui itself, skip attach() and call
-  `NodeInspector::instance().draw(root)` inside your own `imguiBegin()`/`imguiEnd()`.
+  `Inspector::instance().draw(*root)` inside your own `tcx::imgui::begin()`/`tcx::imgui::end()`.
 
 ## Loose Coupling with Event<T> + EventListener
 
@@ -267,7 +270,7 @@ A Mod attaches to a node and gets its own lifecycle hooks, input events, and eve
 shape — so common functionality doesn't accumulate inside every node's `update()`.
 
 ```cpp
-node->addMod<TweenMod>();                 // attach; setup() runs immediately
+node->addMod<TweenMod>();                 // attach; one Mod per type per node
 auto* layout = node->getMod<LayoutMod>(); // type-indexed lookup
 node->removeMod<TweenMod>();              // deferred if called mid-dispatch
 ```
@@ -276,7 +279,7 @@ Mod hooks (all optional):
 
 | Hook | When | Use for |
 |------|------|---------|
-| `setup()` | inside `addMod<T>()`, owner already set | init, read owner |
+| `setup()` | inside `addMod<T>()` if the node is live, else right after the node's own `setup()`; owner already set | init, read owner |
 | `earlyUpdate()` | **before** owner's `update()` | physics, tweens, anything the node should *see applied* |
 | `update()` | after owner's `update()` | reacting to node changes |
 | `draw()` | after owner's `draw()`, in local space | overlays, gizmos, debug |
@@ -289,8 +292,10 @@ Built-in Mods:
 - **`LayoutMod`** (exclusive, RectNode children) — VStack/HStack auto-arrangement:
   `addMod<LayoutMod>(LayoutDirection::Vertical, 4.0f)` then `setPadding()`,
   `setMainAxis(AxisMode::Content)` (parent grows to fit children),
-  `setCrossAxis(AxisMode::Fill)`. Call `updateLayout()` after manual size changes.
-- **`TweenMod`** (non-exclusive — several can run at once) — property animation:
+  `setCrossAxis(AxisMode::Fill)`. The setters relayout by themselves; call
+  `updateLayout()` after adding/removing children or resizing the node.
+- **`TweenMod`** (one per node, like every Mod type — chain or restart it rather than
+  adding a second) — property animation:
   `tween->moveTo(100, 200).duration(0.5).ease(EaseType::Cubic).start();` plus
   `scaleTo`/`rotateTo`/`moveBy`/`moveFrom` variants, `delay()`, `complete` Event,
   `isPlaying()`. Runs in `earlyUpdate()`, so the node's `update()` sees the tweened
@@ -316,7 +321,7 @@ public:
         grab_ = e.pos;                       // local coords
         return true;                         // consume
     }
-    bool onMouseDrag(const MouseEventArgs& e) override {
+    bool onMouseDrag(const MouseDragEventArgs& e) override {
         auto* n = getOwner();
         n->setPos(n->getPos() + Vec3(e.pos - grab_));
         return true;
@@ -326,13 +331,16 @@ public:
 anyNode->addMod<DraggableMod>();
 ```
 
-Override `isExclusive()` → `true` for one-per-node mods (like LayoutMod), and
-`canAttachTo(Node*)` to reject incompatible owners (e.g. require a RectNode).
+Mods are stored by type: `addMod<T>()` on a node that already has a `T` replaces it.
+`isExclusive()` / `canAttachTo(Node*)` exist as declarations of intent (LayoutMod
+overrides them), but core does not enforce them yet — check the owner yourself in
+`setup()` if your Mod needs, say, a RectNode.
 
 Mod gotchas:
 
-- `addMod<T>()` runs `setup()` **synchronously** and returns `T*` — chainable:
-  `node->addMod<LayoutMod>(...)->setPadding(5);`
+- `addMod<T>()` returns `T*` — chainable: `node->addMod<LayoutMod>(...)->setPadding(5);`.
+  The Mod's `setup()` runs inside the call only when the node is already set up in a
+  live tree; otherwise it runs right after the node's own `setup()`.
 - Removal during dispatch is deferred until the outermost dispatch returns —
   `removeSelf()` from your own event handler is safe.
 - Mod `draw()` happens after the node's `draw()` but before children? No —
@@ -364,12 +372,14 @@ the last stamp; FBO-rendered content is unpickable from the screen.)
 
 ## Event Flow (who gets the click?)
 
-1. Overlay listeners (e.g. tcxImGui at `BeforeApp` priority) may consume first —
+1. Overlay listeners (e.g. tcxImGui at `EventPriority::BeforeApp`) may consume first —
    ImGui windows eat their own clicks.
-2. `tcApp`'s own `mousePressed()`/`keyPressed()` virtuals fire.
+2. `tcApp`'s own `mousePressed()`/`keyPressed()` virtuals fire (`EventPriority::App`).
 3. If not consumed: tree dispatch — mouse events hit-test (reverse draw order: topmost
    first) and the hit node's handlers run, node mods included; return `true` stops it.
-   Key events broadcast deepest-first to event-enabled nodes.
+   Key events broadcast deepest-first to every active node (no `enableEvents()` needed).
+4. `EventPriority::AfterApp` listeners run last — `EasyCam` starts its orbit/pan here,
+   so a press the tree consumed never moves the camera.
 
 ## Anti-Patterns (refactor signals)
 
