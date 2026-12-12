@@ -269,7 +269,8 @@ void tcApp::setup() {
 ```
 
 It has no click event of its own: listen to the inherited `mousePressed` /
-`mouseReleased`.
+`mouseReleased`. Every mouse button presses it; check `e.button == MouseButton::Left`
+when only the left button should act.
 
 ## Timers
 
@@ -342,7 +343,7 @@ double phase = 0.0;                           // audio thread only
 ```cpp
 // tcApp.cpp
 void tcApp::setup() {
-    AudioEngine::getInstance().init();        // audioOut() alone does not start the engine
+    AudioEngine::getInstance().init();        // audioOut() alone does not start the engine (v0.9.2+ warns)
 }
 void tcApp::mouseMoved(const MouseMoveEventArgs& e) {
     frequency = 200.0f + e.pos.x;             // main thread

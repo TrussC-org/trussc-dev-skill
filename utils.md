@@ -62,6 +62,11 @@ Path and filesystem helpers: `getFileName`, `getBaseName`, `getFileExtension`,
 `toString(value[, precision])`, `toInt`, `toFloat`, `toBool`, `splitString`,
 `joinString`, `stringReplace`, `toLower` / `toUpper`.
 
+From v0.9.2, `toString(x)` and `<<` (also `logNotice() << x`) print vectors, colors, `Quaternion` and
+`Rect` as `(1, 2)`, scoped enums by name, and `fs::path` as UTF-8 text. `toString(bool)`
+gives `true` / `false`; a log stream still prints `1` / `0`. An app's own `operator<<`
+for these types now clashes with TrussC's: delete it.
+
 ## Path resolution — `getDataPath()`
 
 The single resolver every loader above uses:

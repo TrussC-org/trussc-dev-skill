@@ -178,6 +178,12 @@ release arrive in the same instant.
   `{"seconds":5,"topN":15}`, then `{"action":"stop"}`. Lists functions, nodes, classes.
   Not in Release / MinSizeRel builds (remember: the build type sticks), not on web;
   hot-reload builds skew the numbers.
+- One-shot profile without MCP or app code (v0.9.2+):
+  `TRUSSC_PROFILE_CAPTURE_DURATION=15 TRUSSC_PROFILE_CAPTURE_DELAY=5 TRUSSC_PROFILE_CAPTURE_PATH=./profiles ./myApp`.
+  Writes one JSON with the same content as `tc_get_profile` (`complete` says whether
+  the whole duration was captured). DELAY 0 includes `setup()`. A PATH ending in
+  `.json` is the exact file; anything else is a folder (default `getUserDataPath()`).
+  Release builds log a warning and ignore it.
 - `tc_quit` (Control).
 
 ## ImGui apps: drive by label
