@@ -42,29 +42,10 @@ if (!loadJson("config.json", cfg)) { /* missing or invalid */ }
 
 ## XML — `tcXml.h` (pugixml)
 
-`tc::Xml` wraps `pugi::xml_document`; aliases `XmlNode`, `XmlAttribute`,
-`XmlDocument`, `XmlParseResult`.
-
-```cpp
-Xml xml = loadXml("settings.xml");         // getDataPath-resolved
-Xml xml = parseXml(str);
-
-XmlNode root = xml.root();
-XmlNode n    = root.child("panel");
-float   x    = n.attribute("x").as_float();
-string  name = n.child("name").text().as_string();
-
-// build + save
-Xml out;
-XmlNode r = out.addRoot("config");
-r.append_child("item").append_attribute("v") = 3;
-out.addDeclaration();
-out.save("out.xml");
-```
-
-Node/attribute traversal is raw pugixml: `child()`, `next_sibling()`,
-`attribute()`, `text()`, `.as_int()/.as_float()/.as_string()`,
-`append_child()/append_attribute()`.
+`tc::Xml` wraps `pugi::xml_document` (aliases `XmlNode`, `XmlAttribute`). Load with
+`loadXml("settings.xml")` / `parseXml(str)`, save with `xml.save("out.xml")`; nodes
+and attributes are plain pugixml (`child()`, `attribute()`, `text()`, `as_float()`,
+`append_child()`). See `examples/input_output/jsonXmlExample`.
 
 ## Text & files — `tcFile.h`
 
@@ -75,10 +56,11 @@ bool   e   = fileExists("secrets.json");
 vector<string> entries = listDirectory("images");   // entry names within the dir
 ```
 
-Path-manipulation and filesystem helpers — `getFileName/getBaseName/`
-`getFileExtension/getParentDirectory/joinPath/getAbsolutePath`,
-`directoryExists/createDirectory/removeFile/getFileSize` — are listed in
-[app-lifecycle.md](app-lifecycle.md) under **File Utilities**.
+Path and filesystem helpers: `getFileName`, `getBaseName`, `getFileExtension`,
+`getParentDirectory`, `joinPath`, `getAbsolutePath`, `directoryExists`,
+`createDirectory` (creates parents), `removeFile`, `getFileSize`. String helpers:
+`toString(value[, precision])`, `toInt`, `toFloat`, `toBool`, `splitString`,
+`joinString`, `stringReplace`, `toLower` / `toUpper`.
 
 ## Path resolution — `getDataPath()`
 
@@ -88,6 +70,5 @@ The single resolver every loader above uses:
 - relative path → executable dir + data root (or the bundle's `Resources/data/`)
 
 So `loadJson("x.json")`, `loadXml("x.xml")`, `loadTextFile("x.txt")` and image
-loading all agree: a bare filename lives in `data/`. (`loadXml`/`Xml::save`
-historically skipped this resolution and worked off the CWD — fixed so the three
-loaders are now consistent. Older TrussC checkouts may still have the asymmetry.)
+loading all agree: a bare filename lives in `data/`. `setDataPathRoot()` changes the
+root; `setDataPathToResources()` points it at a macOS / iOS bundle's `Resources/data/`.

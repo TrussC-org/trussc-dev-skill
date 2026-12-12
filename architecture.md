@@ -74,9 +74,11 @@ private:
 Key rules:
 
 - **Constructor = plain state, `setup()` = tree work.** `addChild()` in a constructor
-  asserts (`weak_from_this()` not ready). `setup()` runs once, when the node joins a
-  tree that is already set up — i.e. inside `addChild()` — so set a child's values
-  *before* adding it. Added to a parent that isn't set up yet, it waits for the parent.
+  asserts (`weak_from_this()` is empty until `make_shared` returns). `setup()` runs
+  once, when the node joins a tree that is already set up — i.e. inside `addChild()` —
+  so set a child's values *before* adding it. Added to a parent that isn't set up yet,
+  it waits for the parent. Members that `setSize()` or `update()` touch must be
+  initialized in the constructor, since `setSize()` may run before `setup()`.
 - **Draw in local coordinates.** Never compute "where am I on screen" — set the node's
   transform (`setPos`/`setRot`/`setScale`) and draw around (0,0). Children inherit the
   transform automatically. `getMouseX()/getMouseY()` inside a node are local too.
@@ -119,18 +121,10 @@ tcApp (root)
 - **Draw order** is sibling order (`moveToFront()`/`moveToBack()` to reorder).
 - Mutating the tree during update/draw/dispatch is safe (the traversals iterate a
   snapshot of the children). `destroy()` is deferred; `removeChild()` erases at once.
-- To *see* the structure while building it, drop in **tcxNodeInspector** (bundled
-  addon): a Unity-style hierarchy + inspector + gizmo over the live tree. Great for
-  checking that your decomposition actually looks like the diagram above. It's a
-  singleton (no instance, no member) driven by a static API, so it runs itself from one
-  line in `setup()`: `Inspector::attach(KEY_F1)` (namespace `tcx::nodeinspector`; the
-  old name `NodeInspector` is a deprecated alias) — inits imgui and draws its own
-  frame on the live root (`getRootNode()`) every frame, F1 toggles it, no `draw()` code
-  needed. Pass a subtree to scope it (`attach(*myRoot, KEY_F1)`, it takes a `Node&`); the call returns the
-  singleton so it chains into the instance API (`.setAccent(...)`). More keys via
-  `setToggleKey`/`addToggleKey`/`clearToggleKeys`. attach() OWNS the imgui frame, so if
-  your app already drives imgui itself, skip attach() and call
-  `Inspector::instance().draw(*root)` inside your own `tcx::imgui::begin()`/`tcx::imgui::end()`.
+- To *see* the structure while building it, add the bundled **tcxNodeInspector**
+  addon: one line in `setup()`, `tcx::nodeinspector::Inspector::attach(KEY_F1)`, gives
+  a Unity-style hierarchy + inspector + gizmo over the live tree (F1 toggles). It owns
+  the ImGui frame; if your app already drives ImGui, look up the instance API instead.
 
 ## Loose Coupling with Event<T> + EventListener
 
@@ -181,8 +175,8 @@ Design guidance:
 - The same mechanism is used by the framework itself — `RectNode::mousePressed`,
   `Node::localMatrixChanged`, `TweenMod::complete` are all `Event<T>` — so app wiring
   and framework wiring read identically.
-- Full API rules (T& argument, Event<void>, storing listeners): see
-  [node-system.md](node-system.md) § Event System.
+- API rules (T& argument, `Event<void>`, member functions, thread delivery): see
+  [ui-patterns.md](ui-patterns.md) § Event rules.
 
 ### App-wide events: the AppEvents singleton (recommended)
 
@@ -289,17 +283,14 @@ Mod hooks (all optional):
 
 Built-in Mods:
 
-- **`LayoutMod`** (exclusive, RectNode children) — VStack/HStack auto-arrangement:
-  `addMod<LayoutMod>(LayoutDirection::Vertical, 4.0f)` then `setPadding()`,
-  `setMainAxis(AxisMode::Content)` (parent grows to fit children),
-  `setCrossAxis(AxisMode::Fill)`. The setters relayout by themselves; call
-  `updateLayout()` after adding/removing children or resizing the node.
-- **`TweenMod`** (one per node, like every Mod type — chain or restart it rather than
-  adding a second) — property animation:
-  `tween->moveTo(100, 200).duration(0.5).ease(EaseType::Cubic).start();` plus
-  `scaleTo`/`rotateTo`/`moveBy`/`moveFrom` variants, `delay()`, `complete` Event,
-  `isPlaying()`. Runs in `earlyUpdate()`, so the node's `update()` sees the tweened
-  transform.
+- **`LayoutMod`** — VStack/HStack arrangement of RectNode children
+  (`addMod<LayoutMod>(LayoutDirection::Vertical, 4.0f)`). Notes in
+  [ui-patterns.md](ui-patterns.md) § LayoutMod.
+- **`TweenMod`** — property animation:
+  `tween->moveTo(100, 200).duration(0.5).ease(EaseType::Cubic).start();`. Runs in
+  `earlyUpdate()`, so the node's `update()` sees the tweened transform. One per node:
+  chain or restart it rather than adding a second. Keep the `complete` listener as a
+  member. (A standalone `Tween<T>` animates any lerp-able value.)
 
 ### Subclass or Mod? — the decision rule
 
@@ -343,8 +334,8 @@ Mod gotchas:
   live tree; otherwise it runs right after the node's own `setup()`.
 - Removal during dispatch is deferred until the outermost dispatch returns —
   `removeSelf()` from your own event handler is safe.
-- Mod `draw()` happens after the node's `draw()` but before children? No —
-  order per node is: `beginDraw()` → `draw()` → mods' `draw()` → `drawChildren()` → `endDraw()`.
+- Draw order per node: `beginDraw()` → `draw()` → mods' `draw()` → `drawChildren()` →
+  `endDraw()` (details in [ui-patterns.md](ui-patterns.md) § Draw hooks).
 
 ## Camera Scope Nodes (3D inside the tree)
 
@@ -389,7 +380,7 @@ the last stamp; FBO-rendered content is unpickable from the screen.)
   transform, draw locally.
 - A node's `update()` that interpolates positions manually → `TweenMod`.
 - Manual x/y bookkeeping for stacked UI items → `LayoutMod` (+ `ScrollContainer` +
-  `ScrollBar` for lists; see node-system.md).
+  `ScrollBar` for lists; see [ui-patterns.md](ui-patterns.md)).
 - One node directly calling methods on siblings → `Event<T>` / `EventListener`.
 - `if (gameState == ...)` fanned through update/draw → scenes as sibling nodes toggled
   with `setActive()`.

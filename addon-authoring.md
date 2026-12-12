@@ -1,7 +1,7 @@
 # Authoring & Publishing TrussC Addons
 
 Read this when *creating* an addon (not just using one). For installing/searching
-addons in an app project, see SKILL.md § Addons.
+addons in an app project, use `trusscli addon add` / `search` (SKILL.md § trusscli essentials).
 
 ## Layout
 
@@ -41,18 +41,10 @@ mcp::tool("tcx_example_reset", "Reset the addon state")
     }));
 ```
 
-Use ReadOnly for inspection and Control for mutation. Omitting `.level()` means
-Public; choose that deliberately or compile development-only tools out.
-Registration never starts the listener. The app owns the grant: let it call
-`mcp::setToolLevel(mcp::ToolLevel::ReadOnly)` or `Control` in `setup()`; do not
-grant access from an addon. Control includes ReadOnly, and list/call checks use
-the current grant regardless of registration order.
-
-For development, use `trusscli run --mcp`; a build without `--mcp` clears the dev
-switch. `TRUSSC_MCP=1` / `TRUSSC_MCP_PORT` in a default Public build exposes only
-loopback `tc_get_health`, not addon tools. Check the startup exposure log or
-`tools/list` for third-party tools' levels; see [verify.md](verify.md) for the
-listener/environment rules and deprecated aliases.
+Use ReadOnly for inspection and Control for mutation; omitting `.level()` means
+Public. Registration never starts the listener, and the grant belongs to the app:
+never call `mcp::setToolLevel()` from an addon. Listener and level rules are in
+[verify.md](verify.md) § Access levels.
 
 ## Registry (automatic listing — no PR)
 
