@@ -92,9 +92,10 @@ things up); don't guess.
 ## Images, pixels, files
 
 - **`Pixels`, `Image`, `Texture` cannot be copied**: `std::move()` or `.clone()`.
-- **`Image::load()` makes an immutable texture**: `setColor()` + `update()` on a loaded
-  image uploads nothing. Edit `Pixels` and allocate a `Texture`, or use
-  `Image::allocate()` for a dynamic image (recipes.md § Edit pixels).
+- **Edits need `update()`**: `setColor()` changes CPU pixels only; call `update()` once
+  after the edits. From v0.9.2 a loaded image is Dynamic, so this works on `load()`ed
+  images too. Before v0.9.2 `load()` made an immutable texture and `update()` uploaded
+  nothing (recipes.md § Edit pixels).
 - **GPU objects are main-thread only** (`Image`, `Texture`, `Fbo`, `Font`). Decode in
   the background with `Pixels` or `Image::loadAsync()`.
 - **`Fbo::begin()` does not clear**; `begin(r, g, b, a)` clears to that color.

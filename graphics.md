@@ -12,9 +12,9 @@ Judgment calls only. Signatures and overloads: `trussc_search`, or the headers
 | `Image` | CPU + GPU | main only | load-and-draw; small edits via `allocate()` |
 | `Fbo` | GPU target | main only | offscreen drawing, trails, post effects, captures |
 
-- `Image::load()` uploads an **immutable** texture: later `setColor()` + `update()`
-  upload nothing. For edits, change `Pixels` and `Texture::allocate(pix)`, or use
-  `Image::allocate(w, h)` (dynamic) and `update()` once per frame after edits.
+- `Image` textures are Dynamic by default (v0.9.2+): `setColor()` edits, then one
+  `update()` uploads them. `setUsage(TextureUsage::Immutable)` opts out; `update()` then
+  warns. Before v0.9.2 `load()` made an immutable texture and `update()` uploaded nothing.
   `crop()` / `resize()` / `halve()` / `mirror()` rebuild the texture themselves.
 - `TextureUsage`: `Immutable` (set once), `Dynamic` (occasional updates), `Stream`
   (every frame, video). `loadData()` is ignored on `Immutable`.

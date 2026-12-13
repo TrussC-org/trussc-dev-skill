@@ -102,8 +102,9 @@ void tcApp::draw() {
 
 ## Edit pixels
 
-`Image::load()` creates an *immutable* texture: `setColor()` + `update()` on a loaded
-image uploads nothing. Edit `Pixels`, then upload once:
+From v0.9.2 a loaded `Image` is Dynamic: `setColor()` then one `update()` uploads the
+edits. Before v0.9.2 `load()` made an immutable texture and `update()` uploaded nothing.
+The version-independent way: edit `Pixels`, then upload once:
 
 ```cpp
 // tcApp.h
